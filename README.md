@@ -17,7 +17,7 @@ storage account and FortiCNAPP read them back.
 | `lacework_integration_azure_fortidspm` (global instance only) | Registers the tenant with FortiCNAPP; FortiDSPM issues the per-location activation tokens and image URLs |
 | `azurerm_storage_account`, `azurerm_storage_container`, `azurerm_storage_blob`, `azurerm_image` | Server-side copy of the scan engine image VHD into this subscription and the managed image the VM boots from |
 | `azurerm_resource_group`, `azurerm_virtual_network`, `azurerm_subnet` | Isolated network |
-| `azurerm_network_security_group` | Egress only; nothing is allowed in |
+| `azurerm_network_security_group` | Egress TCP 443, UDP 123 and the Azure platform endpoints (DNS and VM agent on 168.63.129.16, IMDS on 169.254.169.254), everything else denied; nothing is allowed in. On the NIC, so it also applies in a `subnet_id` subnet, where DNS to the VNet's custom DNS servers keeps working |
 | `azurerm_user_assigned_identity` + role assignments | Read access the scanner needs |
 | `azuread_app_role_assignment` (`graph_roles.tf`) | Microsoft Graph app roles for the identity |
 | Tenant-wide grants (`tenant_grants.tf`) | Optional, for tenant-level deployments |

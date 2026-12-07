@@ -273,10 +273,11 @@ resource "azurerm_subnet" "main" {
 }
 
 # ---------------------------------------------------------------------------
-# NSG: outbound all, inbound only the office IP (debug). Associated to the NIC
-# so an externally-provided subnet is never mutated. scan_engine initiates
-# HTTPS/WSS to Fortinet's control plane and to customer storage; it accepts no
-# inbound connections in normal operation.
+# NSG: outbound TCP 443 and UDP 123 plus the Azure platform endpoints, inbound
+# only the office IP (debug). Associated to the NIC so an externally-provided
+# subnet is never mutated, and the rules also apply there. scan_engine
+# initiates HTTPS/WSS to Fortinet's control plane and to customer storage; it
+# accepts no inbound connections in normal operation.
 # ---------------------------------------------------------------------------
 resource "azurerm_network_security_group" "main" {
   name                = "nsg-${local.name}"
@@ -299,12 +300,75 @@ resource "azurerm_network_security_group" "main" {
     }
   }
 
-  # Outbound is allowed by Azure's default rules; explicit for clarity.
+  # Outbound: HTTPS/WSS (control plane, storage, Microsoft Graph, Entra ID)
+  # and NTP to anywhere; the Azure platform endpoints the VM needs (DNS and
+  # the VM agent on 168.63.129.16, IMDS and managed identity tokens on
+  # 169.254.169.254); everything else is denied.
   security_rule {
-    name                       = "allow-all-outbound"
+    name                       = "allow-https-outbound"
     priority                   = 100
     direction                  = "Outbound"
     access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "443"
+    source_address_prefix      = "*"
+    destination_address_prefix = "*"
+  }
+
+  security_rule {
+    name                       = "allow-ntp-outbound"
+    priority                   = 110
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "Udp"
+    source_port_range          = "*"
+    destination_port_range     = "123"
+    source_address_prefix      = "*"
+    destination_address_prefix = "*"
+  }
+
+  security_rule {
+    name                       = "allow-azure-dns-outbound"
+    priority                   = 120
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "*"
+    source_port_range          = "*"
+    destination_port_range     = "53"
+    source_address_prefix      = "*"
+    destination_address_prefix = "168.63.129.16"
+  }
+
+  security_rule {
+    name                       = "allow-azure-vm-agent-outbound"
+    priority                   = 130
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_ranges    = ["80", "32526"]
+    source_address_prefix      = "*"
+    destination_address_prefix = "168.63.129.16"
+  }
+
+  security_rule {
+    name                       = "allow-imds-outbound"
+    priority                   = 140
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "80"
+    source_address_prefix      = "*"
+    destination_address_prefix = "169.254.169.254"
+  }
+
+  security_rule {
+    name                       = "deny-all-outbound"
+    priority                   = 4096
+    direction                  = "Outbound"
+    access                     = "Deny"
     protocol                   = "*"
     source_port_range          = "*"
     destination_port_range     = "*"

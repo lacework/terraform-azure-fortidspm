@@ -17,6 +17,8 @@ storage account and FortiCNAPP read them back.
 | `lacework_integration_azure_fortidspm` (global instance only) | Registers the tenant with FortiCNAPP; FortiDSPM issues the per-location activation tokens and image URLs |
 | `azurerm_storage_account`, `azurerm_storage_container`, `azurerm_storage_blob`, `azurerm_image` | Server-side copy of the scan engine image VHD into this subscription and the managed image the VM boots from |
 | `azurerm_resource_group`, `azurerm_virtual_network`, `azurerm_subnet` | Isolated network |
+| `azurerm_nat_gateway` + `azurerm_public_ip` | Outbound-only egress with a fixed source IP (module-created subnet only; its default outbound access is off) |
+| `azurerm_subnet` service endpoint `Microsoft.Storage` | Storage traffic stays on the Azure backbone, off the NAT gateway. The engine scans only storage accounts in its own location; one restricted to selected networks needs a virtual network rule for the scan engine subnet (`subnet_id` output), not an IP rule for the NAT IP. A `subnet_id` subnet needs its owner to enable this service endpoint first |
 | `azurerm_network_security_group` | Egress TCP 443, UDP 123 and the Azure platform endpoints (DNS and VM agent on 168.63.129.16, IMDS on 169.254.169.254), everything else denied; nothing is allowed in. On the NIC, so it also applies in a `subnet_id` subnet, where DNS to the VNet's custom DNS servers keeps working |
 | `azurerm_user_assigned_identity` + role assignments | Read access the scanner needs |
 | `azuread_app_role_assignment` (`graph_roles.tf`) | Microsoft Graph app roles for the identity |
@@ -38,7 +40,7 @@ from that image. The non-global instances take the global one as
 ```hcl
 terraform {
   required_providers {
-    azurerm  = { source = "hashicorp/azurerm", version = ">= 3.80, < 4.0" }
+    azurerm  = { source = "hashicorp/azurerm", version = ">= 3.107, < 4.0" }
     azuread  = { source = "hashicorp/azuread", version = ">= 2.47, < 4.0" }
     azapi    = { source = "Azure/azapi", version = ">= 2.0, < 3.0" }
     lacework = { source = "lacework/lacework", version = "~> 2.0" }
@@ -101,7 +103,7 @@ location's scan engine is up, default `true`), `subnet_id`, `vnet_address_space`
 ## Outputs
 
 Per instance: `vm_id`, `resource_group_name`, `private_ip`, `public_ip`,
-`identity_principal_id`, `identity_client_id`, `identity_id`, `nsg_id`,
+`nat_gateway_public_ip`, `subnet_id`, `identity_principal_id`, `identity_client_id`, `identity_id`, `nsg_id`,
 `image_id` (the managed image built here), `log_analytics_workspace_id`.
 
 Shared, read by the non-global instances through `global_module_reference`:
@@ -151,6 +153,38 @@ terraform taint 'module.lacework_azure_fortidspm_westus2.azurerm_virtual_machine
 no inbound traffic in the default configuration — no public IP, and no inbound
 NSG rule unless `office_ip` is set — and operators reach it through the serial
 console. It has a working default; override it if a deployment needs its own.
+
+**Upgrading a deployment that has no NAT gateway.** The module now routes the
+scan engine's outbound traffic through a NAT gateway with a fixed public IP,
+and creates the subnet with Azure's default outbound access disabled, so the
+engine cannot reach the internet any other way. A deployment made with an
+earlier version has neither. Bump the module `ref` and apply; the upgrade is
+in place:
+
+1. Expected plan per instance: NAT gateway, its public IP and two associations
+   **added**; subnet (storage service endpoint) and network security group
+   **updated in-place**; VM and disks untouched. The engine reconnects through
+   the NAT gateway within a minute. `nat_gateway_public_ip` shows the new
+   outbound IP, so update any firewall or allowlist (other than storage) that
+   allowed the old one. Storage accounts see the scan engine subnet instead
+   (service endpoint): for one restricted to selected networks, add a virtual
+   network rule for `subnet_id`. A deployment in a `subnet_id` subnet gets no
+   NAT gateway and no service endpoint; only its network security group
+   changes.
+2. The subnet keeps default outbound access, so if the NAT gateway were ever
+   removed the engine would fall back to an Azure-assigned IP instead of losing
+   connectivity. To make the deployment identical to a new one, disable it and
+   deallocate/start the VM; the change only reaches a VM that has been
+   deallocated. The engine is offline for a few minutes. Repeat for each
+   location; later applies leave this setting alone, so `terraform plan` stays
+   clean.
+
+```
+RG=rg-westus2-mydeployment-a1b2c3d4   # from the resource_group_name output
+N=${RG#rg-}
+az network vnet subnet update -g "$RG" --vnet-name "vnet-$N" -n "snet-$N" --default-outbound false
+az vm deallocate -g "$RG" -n "vm-$N" && az vm start -g "$RG" -n "vm-$N"
+```
 
 ## License
 

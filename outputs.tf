@@ -18,6 +18,16 @@ output "public_ip" {
   value       = var.enable_public_ip ? azurerm_public_ip.main[0].ip_address : ""
 }
 
+output "nat_gateway_public_ip" {
+  description = "Public IP of the NAT gateway — the source IP of scan_engine outbound traffic except storage, which goes through the Microsoft.Storage service endpoint (see subnet_id). Give this to Fortinet if an egress allowlist is needed. Empty when subnet_id is set (the customer's subnet keeps its own egress)."
+  value       = local.create_subnet ? azurerm_public_ip.nat[0].ip_address : ""
+}
+
+output "subnet_id" {
+  description = "Resource ID of the scan_engine subnet. Add it as a virtual network rule on a storage account restricted to selected networks; the engine scans only storage accounts in its own region, whose requests arrive through the Microsoft.Storage service endpoint, not from the NAT gateway IP. A customer subnet (subnet_id set) needs that service endpoint enabled by its owner."
+  value       = local.subnet_id
+}
+
 output "identity_principal_id" {
   description = "Principal ID of the user-assigned managed identity attached to the VM."
   value       = local.mi_principal_id

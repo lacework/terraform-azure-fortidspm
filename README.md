@@ -162,7 +162,8 @@ replaced and keeps scanning. This version routes the scan engine's outbound
 traffic through a NAT gateway with a fixed public IP, reaches storage over a
 `Microsoft.Storage` service endpoint and restricts the network security group.
 
-1. Set `version` to the new one and run `terraform init -upgrade`. This version
+1. Change `source` to `lacework/fortidspm/azure` and set `version` (or change
+   `?ref=` to the new tag), then run `terraform init -upgrade`. This version
    needs azurerm `>= 3.107`; plain `terraform init` fails when the lock file
    holds an older azurerm.
 2. Run `terraform plan`. Expected per location: NAT gateway, its public IP and

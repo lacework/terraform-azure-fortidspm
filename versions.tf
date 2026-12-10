@@ -20,7 +20,7 @@ terraform {
   required_providers {
     azurerm = {
       source  = "hashicorp/azurerm"
-      version = ">= 3.80, < 4.0"
+      version = ">= 3.107, < 4.0" # default_outbound_access_enabled on azurerm_subnet
     }
     azuread = {
       source  = "hashicorp/azuread"

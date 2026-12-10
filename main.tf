@@ -270,13 +270,64 @@ resource "azurerm_subnet" "main" {
   resource_group_name  = azurerm_resource_group.main.name
   virtual_network_name = azurerm_virtual_network.main[0].name
   address_prefixes     = var.subnet_address_prefixes
+
+  # Storage traffic stays on the Azure backbone; all other egress goes through
+  # the NAT gateway below, never Azure's implicit default outbound access.
+  service_endpoints               = ["Microsoft.Storage"]
+  default_outbound_access_enabled = false
+
+  # Changing default outbound access forces a new subnet, which Azure refuses
+  # while the scan engine NIC is attached. A subnet created with it enabled
+  # keeps it; the NAT gateway association still carries its egress.
+  lifecycle {
+    ignore_changes = [default_outbound_access_enabled]
+  }
 }
 
 # ---------------------------------------------------------------------------
-# NSG: outbound all, inbound only the office IP (debug). Associated to the NIC
-# so an externally-provided subnet is never mutated. scan_engine initiates
-# HTTPS/WSS to Fortinet's control plane and to customer storage; it accepts no
-# inbound connections in normal operation.
+# NAT gateway: the fixed source IP of scan_engine outbound traffic (storage
+# goes through the service endpoint instead).
+# Only for the module-created subnet; a customer subnet keeps its own egress.
+# ---------------------------------------------------------------------------
+resource "azurerm_public_ip" "nat" {
+  count               = local.create_subnet ? 1 : 0
+  name                = "pip-ng-${local.name}"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  allocation_method   = "Static"
+  sku                 = "Standard"
+  zones               = var.zone != "" ? [var.zone] : null
+  tags                = local.common_tags
+}
+
+resource "azurerm_nat_gateway" "main" {
+  count               = local.create_subnet ? 1 : 0
+  name                = "ng-${local.name}"
+  resource_group_name = azurerm_resource_group.main.name
+  location            = azurerm_resource_group.main.location
+  sku_name            = "Standard"
+  zones               = var.zone != "" ? [var.zone] : null
+  tags                = local.common_tags
+}
+
+resource "azurerm_nat_gateway_public_ip_association" "main" {
+  count                = local.create_subnet ? 1 : 0
+  nat_gateway_id       = azurerm_nat_gateway.main[0].id
+  public_ip_address_id = azurerm_public_ip.nat[0].id
+}
+
+resource "azurerm_subnet_nat_gateway_association" "main" {
+  count          = local.create_subnet ? 1 : 0
+  subnet_id      = azurerm_subnet.main[0].id
+  nat_gateway_id = azurerm_nat_gateway.main[0].id
+}
+
+# ---------------------------------------------------------------------------
+# NSG: outbound TCP 443 and UDP 123 plus the Azure platform endpoints, inbound
+# only the office IP (debug). Associated to the NIC so an externally-provided
+# subnet is never mutated, and the rules also apply there. scan_engine
+# initiates HTTPS/WSS to Fortinet's control plane and to customer storage; it
+# accepts no inbound connections in normal operation.
 # ---------------------------------------------------------------------------
 resource "azurerm_network_security_group" "main" {
   name                = "nsg-${local.name}"
@@ -299,12 +350,75 @@ resource "azurerm_network_security_group" "main" {
     }
   }
 
-  # Outbound is allowed by Azure's default rules; explicit for clarity.
+  # Outbound: HTTPS/WSS (control plane, storage, Microsoft Graph, Entra ID)
+  # and NTP to anywhere; the Azure platform endpoints the VM needs (DNS and
+  # the VM agent on 168.63.129.16, IMDS and managed identity tokens on
+  # 169.254.169.254); everything else is denied.
   security_rule {
-    name                       = "allow-all-outbound"
+    name                       = "allow-https-outbound"
     priority                   = 100
     direction                  = "Outbound"
     access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "443"
+    source_address_prefix      = "*"
+    destination_address_prefix = "*"
+  }
+
+  security_rule {
+    name                       = "allow-ntp-outbound"
+    priority                   = 110
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "Udp"
+    source_port_range          = "*"
+    destination_port_range     = "123"
+    source_address_prefix      = "*"
+    destination_address_prefix = "*"
+  }
+
+  security_rule {
+    name                       = "allow-azure-dns-outbound"
+    priority                   = 120
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "*"
+    source_port_range          = "*"
+    destination_port_range     = "53"
+    source_address_prefix      = "*"
+    destination_address_prefix = "168.63.129.16"
+  }
+
+  security_rule {
+    name                       = "allow-azure-vm-agent-outbound"
+    priority                   = 130
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_ranges    = ["80", "32526"]
+    source_address_prefix      = "*"
+    destination_address_prefix = "168.63.129.16"
+  }
+
+  security_rule {
+    name                       = "allow-imds-outbound"
+    priority                   = 140
+    direction                  = "Outbound"
+    access                     = "Allow"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "80"
+    source_address_prefix      = "*"
+    destination_address_prefix = "169.254.169.254"
+  }
+
+  security_rule {
+    name                       = "deny-all-outbound"
+    priority                   = 4096
+    direction                  = "Outbound"
+    access                     = "Deny"
     protocol                   = "*"
     source_port_range          = "*"
     destination_port_range     = "*"
@@ -383,6 +497,11 @@ resource "azurerm_virtual_machine" "main" {
     azurerm_role_assignment.blob_contributor,
     azurerm_role_assignment.log_analytics_reader,
     azuread_app_role_assignment.graph,
+    # The module-created subnet has no default outbound access, so the NAT
+    # gateway must be attached (with its IP) before the appliance first boots
+    # and activates.
+    azurerm_subnet_nat_gateway_association.main,
+    azurerm_nat_gateway_public_ip_association.main,
   ]
 
   name                             = "vm-${local.name}"
@@ -555,5 +674,6 @@ resource "lacework_fortidspm_deployment_status" "this" {
     instance_id           = azurerm_virtual_machine.main.id
     private_ip            = azurerm_network_interface.main.private_ip_address
     identity_principal_id = local.mi_principal_id
+    nat_gateway_public_ip = one(azurerm_public_ip.nat[*].ip_address)
   }
 }
